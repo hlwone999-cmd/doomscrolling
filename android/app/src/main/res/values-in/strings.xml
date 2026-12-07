@@ -283,7 +283,7 @@
 
     <!-- Branding (Tidemark). -->
     <string name="settings_licenses">Lisensi sumber terbuka</string>
-    <string name="licenses_intro">Tidemark memakai huruf Inter oleh The Inter Project Authors, dengan SIL Open Font License 1.1:</string>
+    <string name="licenses_intro">Tidemark dibuat dengan komponen open-source berikut. Masing-masing tetap memakai lisensinya sendiri:</string>
     <string name="about_tagline">Lihat seberapa jauh Anda scroll. Lalu biarkan surut.</string>
     <string name="design_samples_note">Nilai contoh hanya untuk memeriksa tata letak. Ini bukan data Anda dan tidak pernah disimpan.</string>
 

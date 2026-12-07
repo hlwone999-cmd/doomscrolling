@@ -292,7 +292,7 @@
 
     <!-- Branding (Tidemark). -->
     <string name="settings_licenses">Open-source licences</string>
-    <string name="licenses_intro">Tidemark uses the Inter typeface by The Inter Project Authors, under the SIL Open Font License 1.1:</string>
+    <string name="licenses_intro">Tidemark is built with these open-source components. Each keeps its own licence:</string>
     <string name="about_tagline">See how far you scrolled. Then let it ebb.</string>
     <string name="design_samples_note">Sample values for checking the layout only. They are not your data and are never saved.</string>
 

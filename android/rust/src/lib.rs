@@ -5,4 +5,5 @@ pub mod logic;
 pub mod prefs;
 pub mod service;
 pub mod strings;
+pub mod ui;
 pub mod writer;
