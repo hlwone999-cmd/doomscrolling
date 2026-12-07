@@ -17,6 +17,7 @@ pub const PRUNE: &str = "prune";
 pub const ROLLOVER: &str = "rollover";
 pub const SUMMARY: &str = "daily_summary";
 pub const WEEKLY: &str = "weekly_report";
+pub const BOOT: &str = "boot";
 
 /// When each clock-time job should next run: `{"rollover": ms, "daily_summary": ms|-1, "weekly_report": ms|-1}`.
 pub fn plan(db: &Db, now: i64) -> String {
@@ -34,6 +35,14 @@ pub fn plan(db: &Db, now: i64) -> String {
 pub fn run(db: &Db, h: &mut dyn Host, job: &str, service_on: bool, now: i64) {
     match job {
         HEALTH => health(db, h, service_on, now),
+        BOOT => {
+            // After a reboot or an update: close what the old process left open.
+            let n = db.close_dangling(now).unwrap_or(0);
+            diag::log(&format!("boot: closed {n} open session(s)"));
+            let _ = db.set(prefs::STOPPED_NOTICE, "0");
+            health(db, h, service_on, now);
+            h.call("widget", "");
+        }
         PRUNE => {
             let days = prefs::retention_days(db);
             let n = db.prune_before(stats::retention_cutoff(now, days)).unwrap_or(0);

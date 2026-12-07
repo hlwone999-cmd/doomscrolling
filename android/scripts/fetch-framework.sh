@@ -8,9 +8,16 @@ rev="$(tr -d '[:space:]' < "$here/nusa-framework.rev")"
 dir="$here/nusa-framework"
 url="${NUSA_FRAMEWORK_URL:-https://github.com/hlwone999-cmd/nusa-framework-.git}"
 if [ -d "$dir/.git" ] && [ "$(git -C "$dir" rev-parse HEAD)" = "$rev" ]; then
-  echo "framework already at $rev"; exit 0
+  echo "framework already at $rev"
+else
+  rm -rf "$dir"
+  git clone --quiet "$url" "$dir"
+  git -C "$dir" checkout --quiet "$rev"
+  echo "framework at $(git -C "$dir" rev-parse HEAD)"
 fi
-rm -rf "$dir"
-git clone --quiet "$url" "$dir"
-git -C "$dir" checkout --quiet "$rev"
-echo "framework at $(git -C "$dir" rev-parse HEAD)"
+# Tidemark has no INTERNET permission, so the framework's optional native HTTP
+# client (feature "http": ureq + rustls + aws-lc) is switched off in this local
+# copy. That keeps TLS code out of the APK and avoids cross-compiling aws-lc.
+native="$dir/crates/transcendence-native/Cargo.toml"
+sed -i.bak 's/^default = \["http"\]/default = []/' "$native" && rm -f "$native.bak"
+grep -q '^default = \[\]' "$native" && echo "framework: http feature off"

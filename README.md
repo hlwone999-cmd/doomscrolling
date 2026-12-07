@@ -11,13 +11,14 @@ information about a similar app (clean room), with its own name, icon, colours
 and copy. The folder name is historical only; "BrainPal" appears nowhere in
 the app.
 
-**Status:** every in-scope feature is written. Nothing has been compiled or
-run on a phone yet. Detection has not been verified on any app.
+**Status:** rewritten in Rust on the Transcendence framework
+(https://github.com/hlwone999-cmd/nusa-framework-); the APK is built by GitHub
+Actions. Detection has not been verified on any app.
 
 | where | what |
 | --- | --- |
-| `android/` | the app (Kotlin, Jetpack Compose, Room). Build steps are in `android/README.md` |
-| `.github/workflows/main.yml` | CI: checks, unit tests, debug APK, optional emulator tests (never run yet) |
+| `android/` | the app: Rust on the Transcendence framework (`android/rust/`) plus a thin Kotlin shell. Build steps are in `android/README.md` |
+| `.github/workflows/main.yml` | CI: Rust tests, release APK + AAB (artifact `tidemark-apk`), signing SHA in the job summary |
 | `replica/recon.md` | what was studied, screens and flows |
 | `replica/architecture.md` | how it works, offline by design |
 | `replica/schema.sql` | the database |
@@ -29,5 +30,4 @@ run on a phone yet. Detection has not been verified on any app.
 | `replica/final-report.md` | the final audit report |
 | `replica/tests/` | checks that run without Android: `python replica/tests/<name>.py` |
 
-Third-party: Inter typeface © The Inter Project Authors, SIL Open Font
-License 1.1 (`android/app/src/main/assets/licenses/inter_OFL.txt`).
+The app uses the phone's system fonts (the Inter font of the Kotlin version is no longer bundled).

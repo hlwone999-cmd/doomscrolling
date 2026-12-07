@@ -2,7 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Deliberately NO android.permission.INTERNET. The app is offline by design. -->
+    <!--
+      Deliberately NO android.permission.INTERNET. The app is offline by design:
+      the WebView only shows pages generated in-process by the Rust UI.
+    -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
@@ -28,10 +31,17 @@
         android:theme="@style/Theme.Tidemark"
         tools:targetApi="31">
 
+        <!--
+          The screens (Rust UI in a WebView) run in their own process, so the
+          accessibility service never shares a process with the WebView.
+          configChanges: the Rust UI lives for the whole activity; no recreation.
+        -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:launchMode="singleTop"
+            android:process=":ui"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|screenLayout|smallestScreenSize|uiMode|density|fontScale|locale|layoutDirection|navigation"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -51,6 +61,10 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service_config" />
         </service>
+
+        <receiver
+            android:name=".service.ChangeReceiver"
+            android:exported="false" />
 
         <receiver
             android:name=".service.BootReceiver"

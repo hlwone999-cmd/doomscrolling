@@ -1,26 +1,26 @@
-# Tidemark CI: Python checks, JVM unit tests, debug APK (artifact), and an
-# optional emulator run for instrumented tests (manual only).
+# Tidemark CI: Rust tests, then the APK (and an AAB for Play) built from the
+# Rust code (Transcendence framework) plus the thin Kotlin shell.
 #
-# Toolchain, matched to the project (android/gradle/libs.versions.toml):
-#   Android Gradle Plugin 8.7.x  -> needs JDK 17 and Gradle >= 8.9
-#   compileSdk / targetSdk 35    -> SDK platform android-35
-#   AGP 8.7 default build tools  -> build-tools 34.0.0
-# The project has no Gradle wrapper jar yet, so Gradle 8.9 is installed by
-# gradle/actions/setup-gradle and called as `gradle`.
+# Signing: so the certificate SHA-1/SHA-256 registered in Play Console stays
+# the same, add these repository secrets (Settings > Secrets and variables >
+# Actions), made from the SAME keystore that was used before:
+#   KEYSTORE_BASE64     base64 of the .jks/.keystore file  (base64 -w0 my.jks)
+#   KEYSTORE_PASSWORD   store password
+#   KEY_ALIAS           key alias
+#   KEY_PASSWORD        key password (if different from the store password)
+# Optional repository variable EXPECTED_CERT_SHA256 (the SHA-256 shown in Play
+# Console, with or without colons): the build fails if the APK does not match.
+# Without the secrets the APK is signed with a throw-away debug key and the
+# job summary says so loudly.
 
 name: Tidemark build
 
 on:
   push:
-    branches: [main]
+    branches: [main, ccr-14db5338-3b1wfc]
   pull_request:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      instrumented:
-        description: "Also run instrumented tests on an emulator (slow)"
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -30,176 +30,171 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  checks:
-    name: Python checks (no Android needed)
+  rust-tests:
+    name: Rust tests (logic, database, service, UI)
     runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: android
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-python@v5
+      - name: Fetch the Transcendence framework
+        run: scripts/fetch-framework.sh
+      - name: System libraries for the desktop webview (needed to link the tests)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev > /dev/null
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
         with:
-          python-version: "3.12"
-      - name: Engine simulation and fuzz
-        run: python replica/tests/engine_sim.py
-      - name: Goal, stats, CSV and policy logic
-        run: python replica/tests/logic_sim.py
-      - name: Data layer SQL in SQLite
-        run: python replica/tests/check_data_layer.py
-      - name: Static project checks (resources, strings, imports, offline rules)
-        run: python replica/tests/check_project.py
+          workspaces: android/rust
+      - name: cargo test
+        working-directory: android/rust
+        run: cargo test --locked
 
-  build:
-    name: Unit tests + debug APK
+  apk:
+    name: Release APK + AAB
     runs-on: ubuntu-24.04
-    needs: checks
+    needs: rust-tests
     defaults:
       run:
         working-directory: android
     steps:
       - uses: actions/checkout@v5
 
-      - name: Check toolchain matches the project
-        run: |
-          agp=$(sed -n 's/^agp *= *"\([^"]*\)".*/\1/p' gradle/libs.versions.toml)
-          wrapper=$(sed -n 's/.*gradle-\([0-9.]*\)-bin.zip.*/\1/p' gradle/wrapper/gradle-wrapper.properties)
-          echo "AGP=$agp, gradle-wrapper.properties=$wrapper, CI Gradle=8.9, JDK=17"
-          case "$agp" in
-            8.7.*) ;;
-            *) echo "::error::AGP $agp is not 8.7.x. Re-check the JDK/Gradle versions in this workflow (AGP 8.7 needs JDK 17 and Gradle >= 8.9)."; exit 1 ;;
-          esac
-          if [ "$wrapper" != "8.9" ]; then
-            echo "::error::gradle-wrapper.properties says $wrapper but CI installs 8.9. Keep them in step."; exit 1
-          fi
+      - name: Fetch the Transcendence framework
+        run: scripts/fetch-framework.sh
 
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
 
-      # ubuntu runners ship the Android SDK (ANDROID_HOME) with its command-line tools
-      # and accepted licences; install exactly what this project compiles against.
-      - name: Set up Android SDK (platform 35, build-tools 34.0.0)
+      - name: Set up Android SDK (platform 35, build-tools 34.0.0) and NDK
         run: |
           sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "$sdkmanager" ]; then
-            echo "::error::sdkmanager not found under ANDROID_HOME=$ANDROID_HOME"; exit 1
-          fi
           yes | "$sdkmanager" --licenses > /dev/null || true
           "$sdkmanager" --install "platforms;android-35" "build-tools;34.0.0" "platform-tools" > sdk-install.log 2>&1 || {
-            echo "::error title=SDK install failed::$(tail -n 20 sdk-install.log | awk 'BEGIN{ORS="%0A"}{gsub(/%/,"%25");print}')"; exit 1; }
-          ls "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools"
+            tail -n 30 sdk-install.log; exit 1; }
+          ndk="${ANDROID_NDK_LATEST_HOME:-}"
+          if [ -z "$ndk" ] || [ ! -d "$ndk" ]; then
+            "$sdkmanager" --install "ndk;27.2.12479018" > /dev/null
+            ndk="$ANDROID_HOME/ndk/27.2.12479018"
+          fi
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+          echo "NDK: $ndk"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: android/rust
+          key: android
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked --version ^3
+
+      - name: Build the Rust library (libtidemark.so) for arm64-v8a, armeabi-v7a, x86_64
+        run: scripts/build-rust.sh
 
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
 
-      # On failure, the Kotlin/Gradle error lines are also written as an annotation,
-      # so they can be read without opening the full log.
-      - name: JVM unit tests
+      - name: Signing key from secrets
+        id: sign
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          set -o pipefail
-          if ! gradle :app:testDebugUnitTest --stacktrace 2>&1 | tee unit.log; then
-            errs=$(grep -E "^e: |error:|What went wrong|FAILED|Caused by|> " unit.log | grep -v "^> Task" | head -n 60 | awk 'BEGIN{ORS="%0A"}{gsub(/%/,"%25");print}')
-            echo "::error title=JVM unit tests failed (or the project did not compile)::$errs"
-            exit 1
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ]; then
+            ks="$RUNNER_TEMP/release.keystore"
+            echo "$KEYSTORE_BASE64" | base64 -d > "$ks"
+            {
+              echo "TIDEMARK_KEYSTORE=$ks"
+              echo "TIDEMARK_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+              echo "TIDEMARK_KEY_ALIAS=$KEY_ALIAS"
+              echo "TIDEMARK_KEY_PASSWORD=$KEY_PASSWORD"
+            } >> "$GITHUB_ENV"
+            echo "signed=release" >> "$GITHUB_OUTPUT"
+            echo "Release keystore loaded from secrets."
+          else
+            echo "signed=debug" >> "$GITHUB_OUTPUT"
+            echo "::warning title=APK signed with a temporary debug key::Secrets KEYSTORE_BASE64, KEYSTORE_PASSWORD and KEY_ALIAS are not set. This APK's certificate SHA will NOT match the one registered in Play Console. Add the original keystore as secrets (see the top of .github/workflows/main.yml)."
           fi
 
-      - name: Unit test summary (per class, public annotation)
-        if: always()
-        run: |
-          python3 - <<'EOF'
-          import glob, xml.etree.ElementTree as ET
-          rows, tot = [], [0, 0, 0, 0]
-          for f in sorted(glob.glob("app/build/test-results/testDebugUnitTest/*.xml")):
-              r = ET.parse(f).getroot()
-              t, fa, er, sk = (int(r.get(k, 0)) for k in ("tests", "failures", "errors", "skipped"))
-              rows.append("%s: %d tests, %d failed, %d errors, %d skipped" % (r.get("name").split(".")[-1], t, fa, er, sk))
-              tot = [a + b for a, b in zip(tot, (t, fa, er, sk))]
-          head = "JVM unit tests: %d run, %d failed, %d errors, %d skipped" % tuple(tot)
-          print(head)
-          for row in rows:
-              print(row)
-          print("::notice title=" + head + "::" + "%0A".join(rows))
-          EOF
-
-      - name: Build debug APK
+      - name: Build release APK and AAB
+        env:
+          TIDEMARK_VERSION_CODE: ${{ github.run_number }}
         run: |
           set -o pipefail
-          if ! gradle :app:assembleDebug --stacktrace 2>&1 | tee assemble.log; then
+          if ! gradle :app:assembleRelease :app:bundleRelease --stacktrace 2>&1 | tee assemble.log; then
             errs=$(grep -E "^e: |error:|What went wrong|FAILED|Caused by|> " assemble.log | grep -v "^> Task" | head -n 60 | awk 'BEGIN{ORS="%0A"}{gsub(/%/,"%25");print}')
-            echo "::error title=assembleDebug failed::$errs"
+            echo "::error title=Gradle build failed::$errs"
             exit 1
           fi
+          mkdir -p out
+          cp app/build/outputs/apk/release/app-release.apk out/tidemark-release.apk
+          cp app/build/outputs/bundle/release/app-release.aab out/tidemark-release.aab
+          ls -l out
 
-      - name: Find the APK
-        id: apk
+      - name: Check the APK (native libraries, no INTERNET permission)
         run: |
-          apk=$(ls app/build/outputs/apk/debug/*.apk 2>/dev/null | head -1)
-          if [ -z "$apk" ]; then
-            echo "::error::No APK found in android/app/build/outputs/apk/debug/ after assembleDebug."
-            exit 1
-          fi
-          echo "path=$apk" >> "$GITHUB_OUTPUT"
-          ls -l "$apk"
-
-      - name: APK must not request INTERNET
-        run: |
-          aapt2="$ANDROID_HOME/build-tools/34.0.0/aapt2"
-          perms=$("$aapt2" dump permissions "${{ steps.apk.outputs.path }}")
+          apk=out/tidemark-release.apk
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            unzip -l "$apk" | grep -q "lib/$abi/libtidemark.so" || { echo "::error::lib/$abi/libtidemark.so missing from the APK"; exit 1; }
+          done
+          perms=$("$ANDROID_HOME/build-tools/34.0.0/aapt2" dump permissions "$apk")
           echo "$perms"
           if echo "$perms" | grep -q "android.permission.INTERNET"; then
-            echo "::error::The APK requests android.permission.INTERNET. Tidemark must stay offline; find the dependency that adds it."
+            echo "::error::The APK requests android.permission.INTERNET. Tidemark must stay offline."
             exit 1
           fi
 
-      - name: Upload unit test reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: unit-test-reports
-          path: android/app/build/reports/tests/
-          retention-days: 14
-          if-no-files-found: ignore
-
-      - name: Upload debug APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: tidemark-debug-apk
-          path: android/app/build/outputs/apk/debug/*.apk
-          retention-days: 14
-          if-no-files-found: error
-
-  instrumented:
-    name: Instrumented tests (emulator, manual)
-    if: github.event_name == 'workflow_dispatch' && inputs.instrumented
-    runs-on: ubuntu-24.04
-    needs: build
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: "17"
-      - name: Set up Android SDK
-        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-35" "build-tools;34.0.0" > /dev/null
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.9"
-      - name: Enable KVM
+      - name: Signing certificate fingerprints (SHA-1 / SHA-256)
+        env:
+          EXPECTED: ${{ vars.EXPECTED_CERT_SHA256 }}
         run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-      - uses: reactivecircus/android-emulator-runner@v2
+          apksigner="$ANDROID_HOME/build-tools/34.0.0/apksigner"
+          certs=$("$apksigner" verify --print-certs out/tidemark-release.apk)
+          echo "$certs"
+          sha256=$(echo "$certs" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)
+          sha1=$(echo "$certs" | sed -n 's/.*certificate SHA-1 digest: //p' | head -1)
+          colon() { echo "$1" | tr 'a-f' 'A-F' | sed 's/../&:/g; s/:$//'; }
+          {
+            echo "## Tidemark APK"
+            echo
+            if [ "${{ steps.sign.outputs.signed }}" = "release" ]; then
+              echo "Signed with the **release keystore from secrets**."
+            else
+              echo "> **Warning:** signed with a temporary **debug** key. These fingerprints will NOT match Play Console."
+              echo "> Add the original keystore as secrets KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD."
+            fi
+            echo
+            echo "| | fingerprint |"
+            echo "| --- | --- |"
+            echo "| SHA-1 | \`$(colon "$sha1")\` |"
+            echo "| SHA-256 | \`$(colon "$sha256")\` |"
+            echo
+            echo "Download: artifact **tidemark-apk** at the bottom of this run's page."
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$EXPECTED" ]; then
+            want=$(echo "$EXPECTED" | tr -d ': ' | tr 'A-F' 'a-f')
+            if [ "$want" != "$sha256" ]; then
+              echo "::error title=Certificate SHA-256 does not match EXPECTED_CERT_SHA256::got $(colon "$sha256")"
+              exit 1
+            fi
+            echo "Certificate matches EXPECTED_CERT_SHA256."
+          fi
+
+      - name: Upload APK and AAB
+        uses: actions/upload-artifact@v4
         with:
-          api-level: 34
-          arch: x86_64
-          target: google_apis
-          working-directory: android
-          script: gradle :app:connectedDebugAndroidTest --stacktrace
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: instrumented-test-reports
-          path: android/app/build/reports/androidTests/
-          retention-days: 14
-          if-no-files-found: ignore
+          name: tidemark-apk
+          path: |
+            android/out/tidemark-release.apk
+            android/out/tidemark-release.aab
+          retention-days: 30
+          if-no-files-found: error

@@ -1,65 +1,50 @@
 package app.tidemark
 
 import android.app.Application
-import android.content.Context
-import app.tidemark.core.DayKeys
-import app.tidemark.data.AppDatabase
-import app.tidemark.data.Prefs
-import app.tidemark.data.SessionWriter
-import app.tidemark.detect.Rules
+import android.os.Build
+import android.os.Process
+import androidx.lifecycle.ProcessLifecycleInitializer
+import androidx.startup.AppInitializer
+import app.tidemark.service.Jobs
 import app.tidemark.service.Notifications
-import app.tidemark.service.Widgets
-import app.tidemark.service.Work
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
+import java.io.File
 
 /**
- * Small hand-written object graph (instead of Hilt, to keep the build simple).
- * One database, one prefs store, one writer for the whole process.
+ * Two processes share one SQLite file:
+ *  - the main process runs the accessibility service, jobs, widget and boot
+ *    receiver (all calling Rust through [Native]);
+ *  - `:ui` runs [MainActivity], whose screens are the Rust UI (Transcendence)
+ *    in a WebView, talking to Android through [Bridge].
  */
 class App : Application() {
-    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val db: AppDatabase by lazy { AppDatabase.build(this) }
-    val prefs: Prefs by lazy { Prefs(this) }
-    val rules: Rules by lazy { Rules.load(this) }
-    val widgets: Widgets by lazy { Widgets(this) }
-
-    /** Day reset hour from Settings, kept in memory for the counting path. */
-    @Volatile var resetHour: Int = DayKeys.DEFAULT_RESET_HOUR
-        private set
-
-    fun dayKey(epochMs: Long): String = DayKeys.of(epochMs, resetHour = resetHour)
-
-    /** Single-writer: its consumer coroutine runs on one IO thread at a time. */
-    val writer: SessionWriter by lazy {
-        @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-        val oneThread = Dispatchers.IO.limitedParallelism(1)
-        SessionWriter(this, db, CoroutineScope(SupervisorJob() + oneThread), dayKeyOf = { dayKey(it) })
-    }
-
     override fun onCreate() {
         super.onCreate()
+        if (isUiProcess()) {
+            Bridge.init(this)
+            // androidx.startup only runs in the main process; WryActivity waits
+            // for ProcessLifecycleOwner before starting Rust, so start it here.
+            AppInitializer.getInstance(this).initializeComponent(ProcessLifecycleInitializer::class.java)
+            return
+        }
+        Native.init(filesDir.absolutePath, dbPath(), locale())
         Notifications.createChannels(this)
-        // Older builds had a developer button that wrote sample sessions; remove them.
-        writer.purgeDemoData()
-        appScope.launch {
-            prefs.resetHour.collect { resetHour = it }
+        Jobs.schedule(this)
+    }
+
+    fun dbPath(): String {
+        val f = getDatabasePath("tidemark.db")
+        f.parentFile?.mkdirs()
+        return f.absolutePath
+    }
+
+    fun locale(): String = resources.configuration.locales[0].toLanguageTag()
+
+    private fun isUiProcess(): Boolean {
+        val name = if (Build.VERSION.SDK_INT >= 28) Application.getProcessName() else try {
+            File("/proc/${Process.myPid()}/cmdline").readText().trimEnd('\u0000')
+        } catch (_: Exception) {
+            ""
         }
-        appScope.launch {
-            // First run keeps existing schedules; later changes to reminder times
-            // or the reset hour re-plan the clock-time jobs.
-            val first = prefs.reminders.first()
-            Work.schedule(this@App, first, prefs.resetHour.first(), replaceTimed = false)
-            combine(prefs.reminders, prefs.resetHour) { r, h -> r to h }.drop(1).collect { (r, h) ->
-                Work.schedule(this@App, r, h, replaceTimed = true)
-            }
-        }
+        return name.endsWith(":ui")
     }
 }
-
-val Context.app: App get() = applicationContext as App
