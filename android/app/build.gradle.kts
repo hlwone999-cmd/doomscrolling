@@ -71,6 +71,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    // The generated wry Logger reads BuildConfig.DEBUG.
+    buildFeatures { buildConfig = true }
 
     packaging {
         jniLibs { useLegacyPackaging = false }

@@ -169,7 +169,8 @@ object Bridge {
 
     private fun start(intent: Intent) = onMain { a ->
         try {
-            a.startActivity(intent.removeFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            intent.removeFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            a.startActivity(intent)
         } catch (e: Exception) {
             try { a.startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {}
         }
