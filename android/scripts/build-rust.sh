@@ -20,6 +20,6 @@ targets=()
 for a in $abis; do targets+=(-t "$a"); done
 
 cd "$here/rust"
-cargo ndk "${targets[@]}" -P 26 -o "$out_so" build --release --lib
+cargo ndk "${targets[@]}" --platform 26 -o "$out_so" build --release --lib
 echo "native libraries:"; find "$out_so" -name '*.so' -exec ls -l {} \;
 echo "wry kotlin files:"; ls "$out_kt"
